@@ -189,9 +189,9 @@ internal sealed class LauncherForm : Form
             if (java == null)
             {
                 MessageBox.Show(this,
-                    "Vigoria 1.7.10 a besoin de Java 8 (64 bits). Installe Java 8 puis relance le launcher.\n\nTéléchargement officiel : adoptium.net/temurin/releases/?version=8",
+                    "Vigoria 1.7.10 a besoin de Java 8 en 64 bits. Java 32 bits ne peut pas réserver la mémoire du jeu. Installe Java 8 x64 puis relance le launcher.\n\nTéléchargement officiel : adoptium.net/temurin/releases/?version=8",
                     "Java 8 requis", MessageBoxButtons.OK, MessageBoxIcon.Information);
-                SetStatus("Java 8 est nécessaire pour démarrer.");
+                SetStatus("Java 8 en 64 bits est nécessaire pour démarrer.");
                 return;
             }
             StartGame(java, username);
@@ -287,9 +287,14 @@ internal sealed class LauncherForm : Form
         if (!File.Exists(Path.Combine(classes, "minecraft", "Start.class")))
             throw new FileNotFoundException("Le paquet téléchargé ne contient pas minecraft.Start.");
         Directory.CreateDirectory(GamePath);
-        var memory = int.TryParse((_memory.SelectedItem?.ToString() ?? "4").Split(' ')[0], out var parsed) ? parsed : 4;
+        var requestedMemory = int.TryParse((_memory.SelectedItem?.ToString() ?? "4").Split(' ')[0], out var parsed) ? parsed : 4;
+        var memory = GetSafeHeapSize(requestedMemory);
         var classpath = classes + ";" + Path.Combine(libs, "*");
-        var start = new ProcessStartInfo { FileName = javaPath, WorkingDirectory = GamePath, UseShellExecute = false, CreateNoWindow = true };
+        var start = new ProcessStartInfo
+        {
+            FileName = javaPath, WorkingDirectory = GamePath, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
         foreach (var arg in new[]
         {
             "-Xms512M", $"-Xmx{memory}G", $"-Djava.library.path={natives}", "-cp", classpath,
@@ -297,7 +302,55 @@ internal sealed class LauncherForm : Form
             "--accessToken", "0", "--assetIndex", "1.7.10", "--assetsDir", assets,
             "--gameDir", GamePath, "--userProperties", "{}", "--launchToken", CreateLaunchToken(username)
         }) start.ArgumentList.Add(arg);
-        Process.Start(start);
+        var process = Process.Start(start) ?? throw new InvalidOperationException("Windows n’a pas pu démarrer Java.");
+        _ = MonitorGameStartupAsync(process, username, memory);
+    }
+
+    private static int GetSafeHeapSize(int requestedGb)
+    {
+        var availableBytes = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        var availableGb = availableBytes > 0 ? (int)(availableBytes / (1024L * 1024 * 1024)) : 6;
+        var safeMaximum = Math.Clamp(availableGb - 2, 2, 8);
+        return Math.Clamp(requestedGb, 2, safeMaximum);
+    }
+
+    private async Task MonitorGameStartupAsync(Process process, string username, int memoryGb)
+    {
+        try
+        {
+            var stdoutTask = process.StandardOutput.ReadToEndAsync();
+            var stderrTask = process.StandardError.ReadToEndAsync();
+            var exited = process.WaitForExitAsync();
+            if (await Task.WhenAny(exited, Task.Delay(TimeSpan.FromSeconds(15))) != exited)
+            {
+                _ = DisposeAfterExitAsync(process, stdoutTask, stderrTask, exited);
+                return;
+            }
+
+            var output = (await stdoutTask) + Environment.NewLine + (await stderrTask);
+            if (process.ExitCode == 0) return;
+            var details = string.IsNullOrWhiteSpace(output) ? "Java s’est arrêté avant l’ouverture du jeu." : output.Trim();
+            if (details.Length > 1800) details = details[^1800..];
+            BeginInvoke(new Action(() =>
+            {
+                SetStatus("Échec du démarrage de Minecraft.");
+                MessageBox.Show(this,
+                    $"Java s’est fermé pendant le démarrage de Vigoria ({username}, mémoire demandée : {memoryGb} Go).\n\n{details}",
+                    "Échec du démarrage Java", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }));
+        }
+        catch { }
+        finally
+        {
+            if (process.HasExited) process.Dispose();
+        }
+    }
+
+    private static async Task DisposeAfterExitAsync(Process process, Task<string> stdout, Task<string> stderr, Task exited)
+    {
+        try { await exited; await Task.WhenAll(stdout, stderr); }
+        catch { }
+        finally { process.Dispose(); }
     }
 
     private static string? FindJava8()
@@ -306,8 +359,8 @@ internal sealed class LauncherForm : Form
         if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("JAVA_HOME")))
         {
             var home = Environment.GetEnvironmentVariable("JAVA_HOME")!;
-            candidates.Add(Path.Combine(home, "bin", "javaw.exe"));
             candidates.Add(Path.Combine(home, "bin", "java.exe"));
+            candidates.Add(Path.Combine(home, "bin", "javaw.exe"));
         }
         var roots = new[]
         {
@@ -319,22 +372,28 @@ internal sealed class LauncherForm : Form
             if (Directory.Exists(root))
                 candidates.AddRange(Directory.GetDirectories(root).SelectMany(home => new[]
                 {
-                    Path.Combine(home, "bin", "javaw.exe"), Path.Combine(home, "bin", "java.exe")
+                    Path.Combine(home, "bin", "java.exe"), Path.Combine(home, "bin", "javaw.exe")
                 }));
         var path = Environment.GetEnvironmentVariable("PATH") ?? "";
-        candidates.AddRange(path.Split(Path.PathSeparator).SelectMany(dir => new[] { Path.Combine(dir, "javaw.exe"), Path.Combine(dir, "java.exe") }));
+        candidates.AddRange(path.Split(Path.PathSeparator).SelectMany(dir => new[] { Path.Combine(dir, "java.exe"), Path.Combine(dir, "javaw.exe") }));
 
         foreach (var candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             if (!File.Exists(candidate)) continue;
             try
             {
-                using var process = Process.Start(new ProcessStartInfo(candidate, "-version")
-                { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true });
+                var start = new ProcessStartInfo
+                { UseShellExecute = false, RedirectStandardError = true, RedirectStandardOutput = true, CreateNoWindow = true };
+                start.FileName = candidate;
+                start.ArgumentList.Add("-XshowSettings:properties");
+                start.ArgumentList.Add("-version");
+                using var process = Process.Start(start);
                 if (process == null) continue;
                 var version = process.StandardError.ReadToEnd() + process.StandardOutput.ReadToEnd();
                 process.WaitForExit(3000);
-                if (version.Contains("1.8.", StringComparison.OrdinalIgnoreCase) || version.Contains("version \"8", StringComparison.OrdinalIgnoreCase))
+                var isJava8 = version.Contains("1.8.", StringComparison.OrdinalIgnoreCase) || version.Contains("version \"8", StringComparison.OrdinalIgnoreCase);
+                var is64Bit = System.Text.RegularExpressions.Regex.IsMatch(version, @"sun\.arch\.data\.model\s*=\s*64", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (process.ExitCode == 0 && isJava8 && is64Bit)
                     return candidate;
             }
             catch { }
