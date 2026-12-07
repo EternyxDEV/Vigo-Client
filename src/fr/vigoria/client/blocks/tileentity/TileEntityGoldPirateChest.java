@@ -1,0 +1,20 @@
+package fr.vigoria.client.blocks.tileentity;
+
+import net.minecraft.tileentity.TileEntity;
+
+public class TileEntityGoldPirateChest extends TileEntity {
+
+    /* Rotation */
+    public float rotation = 0;
+    /* Scale */
+    public float scale = 0;
+
+    @Override
+    public void updateEntity(){
+        /* Increments 0.5  This can be changed */
+        if (worldObj.isClient) rotation += 0.5F;
+        /* Whatever you want your scale to be */
+        if (worldObj.isClient) scale = 1.86F;
+    }
+}
+
