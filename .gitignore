@@ -11,6 +11,11 @@ eclipse/Client/out/
 
 src/out/
 out/
+launcher/**/bin/
+launcher/**/obj/
+launcher/publish/
+launcher/release/*.zip
+launcher/release/*.sha256
 
 *.iml
 

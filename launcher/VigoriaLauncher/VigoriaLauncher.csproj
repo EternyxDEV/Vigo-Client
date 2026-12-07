@@ -1,0 +1,17 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>VigoriaLauncher</AssemblyName>
+    <RootNamespace>VigoriaLauncher</RootNamespace>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\vigoria-logo.png" LogicalName="VigoriaLauncher.Assets.vigoria-logo.png" />
+    <EmbeddedResource Include="Assets\vigoria-background.png" LogicalName="VigoriaLauncher.Assets.vigoria-background.png" />
+  </ItemGroup>
+</Project>
